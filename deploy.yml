@@ -1,0 +1,90 @@
+---
+- name: Deploy DevOps Final
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    deploy_dir: /opt/devops-final
+  tasks:
+    - name: Check Docker
+      ansible.builtin.command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check Docker Compose
+      ansible.builtin.command: docker compose version
+      register: compose_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker and Compose on Ubuntu
+      become: true
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+      when:
+        - ansible_os_family == 'Debian'
+        - docker_check.rc != 0 or compose_check.rc != 0
+
+    - name: Start Docker service on Linux
+      become: true
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+      when: ansible_os_family == 'Debian'
+
+    - name: Create project directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy project files
+      become: true
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: "{{ deploy_dir }}/{{ item }}"
+        mode: '0644'
+      loop:
+        - docker-compose.yml
+        - prometheus.yml
+        - Dockerfile
+        - .dockerignore
+        - package.json
+        - package-lock.json
+
+    - name: Copy application and monitoring config
+      become: true
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}/"
+        dest: "{{ deploy_dir }}/{{ item }}/"
+        mode: preserve
+        directory_mode: '0755'
+      loop:
+        - src
+        - grafana
+
+    - name: Start stack
+      become: true
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ deploy_dir }}"
+      register: compose_up
+      changed_when: >-
+        (compose_up.stdout ~ compose_up.stderr)
+        is search('(?i)( created| creating| recreated| recreating| started| starting| built| building| pulled| pulling)')
+
+    - name: Wait for application
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/health
+        status_code: 200
+      register: health
+      retries: 20
+      delay: 3
+      until: health.status == 200
