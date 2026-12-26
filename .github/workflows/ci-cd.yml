@@ -49,11 +49,9 @@ jobs:
       - name: Start Docker Compose stack
         run: docker compose up -d
       - name: Check application and monitoring
-        run: node scripts/verify-stack.mjs
-      - name: Install browser for evidence
-        run: npx playwright install --with-deps chromium
-      - name: Capture actual screenshots
-        run: node scripts/screenshots.mjs
+        run: |
+          node scripts/verify-stack.mjs
+          cp evidence/stack-check.json evidence/compose-check.json
       - name: Stop Compose stack
         run: docker compose down
       - name: Install Ansible
@@ -69,6 +67,11 @@ jobs:
           ansible-playbook -i localhost, deploy.yml | tee evidence/ansible-second.log
           grep -E 'localhost +: ok=[0-9]+ +changed=0 .*failed=0' evidence/ansible-second.log
           node scripts/verify-stack.mjs
+      - name: Install browser for evidence
+        run: npx playwright install --with-deps chromium
+      - name: Capture actual screenshots
+        run: |
+          node scripts/screenshots.mjs
           node scripts/ansible-screenshots.mjs
       - name: Collect evidence
         if: always()
