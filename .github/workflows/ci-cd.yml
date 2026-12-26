@@ -1,0 +1,108 @@
+name: CI/CD
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  test:
+    needs: lint
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: student
+          POSTGRES_PASSWORD: student
+          POSTGRES_DB: devops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U student -d devops_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://student:student@localhost:5432/devops_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Start Docker Compose stack
+        run: docker compose up -d
+      - name: Check application and monitoring
+        run: |
+          node scripts/verify-stack.mjs
+          cp evidence/stack-check.json evidence/compose-check.json
+      - name: Stop Compose stack
+        run: docker compose down
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+      - name: Deploy twice with Ansible
+        run: |
+          mkdir -p evidence
+          set -o pipefail
+          ansible-playbook -i localhost, deploy.yml | tee evidence/ansible-first.log
+          ansible-playbook -i localhost, deploy.yml | tee evidence/ansible-second.log
+          grep -E 'localhost +: ok=[0-9]+ +changed=0 .*failed=0' evidence/ansible-second.log
+          node scripts/verify-stack.mjs
+      - name: Install browser for evidence
+        run: npx playwright install --with-deps chromium
+      - name: Capture actual screenshots
+        run: |
+          node scripts/screenshots.mjs
+          node scripts/ansible-screenshots.mjs
+      - name: Collect evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: devops-evidence
+          path: evidence/
+      - name: Clean up
+        if: always()
+        run: docker compose down || true
+
+  build-and-push:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/nikarre/devops-final:latest
+            ghcr.io/nikarre/devops-final:${{ github.sha }}

@@ -1,0 +1,13 @@
+node_modules
+.git
+.github
+evidence
+test
+scripts
+grafana
+.env
+*.log
+README.md
+deploy.yml
+docker-compose.yml
+prometheus.yml
